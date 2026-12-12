@@ -37,6 +37,47 @@ class LogHowlTests(unittest.TestCase):
                 self.assertEqual(main(["watch", "--config", str(config)]), 2)
             self.assertIn("HTTPS", err.getvalue())
 
+    def scan(self, *extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp, "auth.log")
+            log.write_text(
+                "sshd: Failed password for root token=hunter2\n"
+                "sshd: session opened for user wolf\n"
+                "sshd: Failed password for root token=hunter2\n",
+                encoding="utf-8",
+            )
+            config = Path(tmp, "rules.json")
+            config.write_text(json.dumps({
+                "files": [str(log)],
+                "rules": [
+                    {"name": "failed-login", "severity": "warning", "pattern": "failed password"},
+                    {"name": "new-session", "severity": "notice", "pattern": "session opened"},
+                ],
+            }), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = main(["scan", "--config", str(config), *extra])
+            return code, out.getvalue()
+
+    def test_scan_json_prints_one_document_with_alerts(self):
+        code, output = self.scan("--format", "json", "--strict")
+        self.assertEqual(code, 1)
+        report = json.loads(output)
+        self.assertEqual(report["schema"], "dispersal-wolves/log-howl-scan/v1")
+        self.assertEqual(report["summary"], {"alerts": 2})
+        self.assertEqual([item["rule"] for item in report["findings"]], ["failed-login", "new-session"])
+        first = report["findings"][0]
+        self.assertEqual((first["severity"], first["source"]), ("warning", "auth.log"))
+        self.assertNotIn("hunter2", first["message"])
+        self.assertTrue(first["time"])
+
+    def test_scan_lines_format_is_unchanged(self):
+        code, output = self.scan()
+        self.assertEqual(code, 0)
+        lines = [json.loads(line) for line in output.splitlines()]
+        self.assertEqual([line.get("rule") for line in lines[:-1]], ["failed-login", "new-session"])
+        self.assertEqual(lines[0]["schema"], "dispersal-wolves/log-howl-event/v1")
+        self.assertEqual(lines[-1], {"summary": {"alerts": 2}})
+
     def test_tail_waits_for_complete_lines(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp, "app.log")

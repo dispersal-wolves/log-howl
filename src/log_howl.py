@@ -72,8 +72,9 @@ def validate_webhook(webhook: str | None, allow_http: bool) -> None:
         raise ValueError("webhook must use HTTPS unless --allow-http is set")
 
 
-def deliver(event: dict[str, str], webhook: str | None, allow_http: bool) -> None:
-    print(json.dumps(event), flush=True)
+def deliver(event: dict[str, str], webhook: str | None, allow_http: bool, echo: bool = True) -> None:
+    if echo:
+        print(json.dumps(event), flush=True)
     if not webhook:
         return
     validate_webhook(webhook, allow_http)
@@ -83,16 +84,22 @@ def deliver(event: dict[str, str], webhook: str | None, allow_http: bool) -> Non
             raise RuntimeError(f"webhook returned HTTP {response.status}")
 
 
-def scan_file(path: Path, rules: list[Rule], suppressor: Suppressor, webhook: str | None, allow_http: bool) -> int:
-    emitted = 0
+def scan_file(path: Path, rules: list[Rule], suppressor: Suppressor, webhook: str | None, allow_http: bool, echo: bool = True) -> list[dict[str, str]]:
+    emitted = []
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for line in handle:
             for event in match_line(path, line, rules):
                 key = f"{event['rule']}:{event['message']}"
                 if suppressor.permits(key):
-                    deliver(event, webhook, allow_http)
-                    emitted += 1
+                    deliver(event, webhook, allow_http, echo)
+                    emitted.append(event)
     return emitted
+
+
+def scan_report(alerts: list[dict[str, str]]) -> dict[str, object]:
+    """One JSON document in the shape the other pack tools emit: a schema, a summary and findings."""
+    findings = [{key: value for key, value in alert.items() if key != "schema"} for alert in alerts]
+    return {"schema": "dispersal-wolves/log-howl-scan/v1", "summary": {"alerts": len(findings)}, "findings": findings}
 
 
 @dataclass
@@ -128,9 +135,13 @@ def command_scan(args: argparse.Namespace) -> int:
         files, rules, webhook, window = load_config(args.config)
         validate_webhook(webhook, args.allow_http)
         suppressor = Suppressor(window)
-        count = sum(scan_file(path, rules, suppressor, webhook, args.allow_http) for path in files)
-        print(json.dumps({"summary": {"alerts": count}}))
-        return 1 if args.strict and count else 0
+        echo = args.format == "lines"
+        alerts = [alert for path in files for alert in scan_file(path, rules, suppressor, webhook, args.allow_http, echo)]
+        if echo:
+            print(json.dumps({"summary": {"alerts": len(alerts)}}))
+        else:
+            print(json.dumps(scan_report(alerts), indent=2))
+        return 1 if args.strict and alerts else 0
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"Log Howl: {exc}", file=sys.stderr)
         return 2
@@ -173,6 +184,12 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--allow-http", action="store_true")
         if name == "scan":
             command.add_argument("--strict", action="store_true")
+            command.add_argument(
+                "--format",
+                choices=("lines", "json"),
+                default="lines",
+                help="lines: one JSON event per line, then a summary line (default); json: one document with a schema, summary and findings",
+            )
         else:
             command.add_argument("--interval", type=float, default=1.0)
         command.set_defaults(func=func)
