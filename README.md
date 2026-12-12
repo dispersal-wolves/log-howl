@@ -14,6 +14,12 @@ Watches rotating local logs, applies regular-expression rules, suppresses repeat
 python src/log_howl.py watch --config examples/rules.json
 ```
 
+To check logs once, `scan` prints one JSON event per line and then a summary line. For scripts and Pack Sentinel, `scan --format json` prints a single document instead: a `schema` of `dispersal-wolves/log-howl-scan/v1`, a `summary` with the alert count, and a `findings` list with each alert's `time`, `rule`, `severity`, `source`, and redacted `message`. `--strict` exits 1 when there are alerts.
+
+```console
+python src/log_howl.py scan --config examples/rules.json --format json
+```
+
 For a global `log-howl` command, run `python -m pip install .`.
 
 Run the command with `--help` for every option. The tool works locally, collects no telemetry, and supports machine-readable output where applicable.
